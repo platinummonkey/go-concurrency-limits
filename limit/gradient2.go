@@ -17,6 +17,10 @@ import (
 // applied to the base RTT so that the value is kept stable yet is allowed to adapt to long term changes in latency
 // characteristics.
 //
+// Note: limiter.NewDefaultLimiter reports the minimum RTT of each sample window to the limit. To give Gradient2Limit the
+// average it is designed for, wrap it in a WindowedLimit or build the limiter with
+// limiter.NewDefaultLimiterWithAverageRTT.
+//
 // The core algorithm re-calculates the limit every sampling window (ex. 1 second) using the formula
 //     // Calculate the gradient limiting to the range [0.5, 1.0] to filter outliers
 //     gradient = max(0.5, min(1.0, longtermRtt / currentRtt));

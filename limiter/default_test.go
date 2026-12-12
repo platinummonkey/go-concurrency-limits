@@ -233,3 +233,68 @@ func TestDefaultLimiter(t *testing.T) {
 		listener.OnSuccess()
 	})
 }
+
+type recordingLimit struct {
+	rtts []int64
+}
+
+func (l *recordingLimit) EstimatedLimit() int                              { return 10 }
+func (l *recordingLimit) NotifyOnChange(consumer core.LimitChangeListener) {}
+func (l *recordingLimit) OnSample(startTime int64, rtt int64, inFlight int, didDrop bool) {
+	l.rtts = append(l.rtts, rtt)
+}
+
+func TestDefaultLimiterReportedRTT(t *testing.T) {
+	t.Parallel()
+
+	// A window of 20 samples: one fast request (10 ms) and nineteen at 50 ms. Minimum 10 ms, average 48 ms.
+	window := measurements.NewDefaultImmutableSampleWindow()
+	window = window.AddSample(-1, int64(10*time.Millisecond), 5)
+	for i := 0; i < 19; i++ {
+		window = window.AddSample(-1, int64(50*time.Millisecond), 5)
+	}
+
+	cases := []struct {
+		name     string
+		build    func(l core.Limit) (*DefaultLimiter, error)
+		expected int64
+	}{
+		{
+			name: "NewDefaultLimiter reports the window minimum",
+			build: func(l core.Limit) (*DefaultLimiter, error) {
+				return NewDefaultLimiter(l, 1e9, 1e9, 1e5, 10, strategy.NewSimpleStrategy(10),
+					limit.NoopLimitLogger{}, core.EmptyMetricRegistryInstance)
+			},
+			expected: int64(10 * time.Millisecond),
+		},
+		{
+			name: "NewDefaultLimiterWithAverageRTT reports the window average",
+			build: func(l core.Limit) (*DefaultLimiter, error) {
+				return NewDefaultLimiterWithAverageRTT(l, 1e9, 1e9, 1e5, 10, strategy.NewSimpleStrategy(10),
+					limit.NoopLimitLogger{}, core.EmptyMetricRegistryInstance)
+			},
+			expected: int64(48 * time.Millisecond),
+		},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			asrt := assert.New(t)
+			rec := &recordingLimit{}
+			limiter, err := tc.build(rec)
+			asrt.NoError(err)
+			listener := DefaultListener{limiter: limiter}
+			listener.updateLimit(time.Now().UnixNano(), *window)
+			asrt.Equal([]int64{tc.expected}, rec.rtts)
+		})
+	}
+}
+
+func TestNewDefaultLimiterWithAverageRTTValidation(t *testing.T) {
+	t.Parallel()
+	asrt := assert.New(t)
+	l, err := NewDefaultLimiterWithAverageRTT(nil, 1e9, 1e9, 1e5, 10, strategy.NewSimpleStrategy(10),
+		limit.NoopLimitLogger{}, core.EmptyMetricRegistryInstance)
+	asrt.Error(err)
+	asrt.Nil(l)
+}
