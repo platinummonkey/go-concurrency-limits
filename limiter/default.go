@@ -95,9 +95,13 @@ func (l *DefaultListener) updateLimit(endTime int64, current measurements.Immuta
 					minVal = minWindowTime
 				}
 				l.limiter.nextUpdateTime = endTime + minVal
+				rtt := current.CandidateRTTNanoseconds()
+				if l.limiter.useAverageRTT {
+					rtt = current.AverageRTTNanoseconds()
+				}
 				l.limiter.limit.OnSample(
 					0,
-					current.CandidateRTTNanoseconds(),
+					rtt,
 					current.MaxInFlight(),
 					current.DidDrop(),
 				)
@@ -116,6 +120,7 @@ type DefaultLimiter struct {
 	maxWindowTime   int64
 	windowSize      int
 	minRTTThreshold int64
+	useAverageRTT   bool
 	logger          limit.Logger
 	registry        core.MetricRegistry
 
@@ -170,7 +175,34 @@ func NewDefaultLimiterWithFactory(
 	return NewDefaultLimiter(l, minWindowTime, maxWindowTime, minRTTThreshold, windowSize, strategyFactory(l.EstimatedLimit()), logger, registry)
 }
 
-// NewDefaultLimiter creates a new DefaultLimiter.
+// NewDefaultLimiterWithAverageRTT creates a new DefaultLimiter that reports the average RTT of each sample window
+// to the Limit algorithm instead of the minimum RTT.
+//
+// NewDefaultLimiter reports the window minimum, which suits algorithms that estimate a no-load RTT such as
+// VegasLimit. Gradient2Limit is designed around the window average: with the minimum, request latencies that vary
+// widely and have no hard floor make the short term RTT noisy relative to the long term RTT, and the estimated limit
+// can stay at its minimum on a service that is not overloaded. This matches limit.WindowedLimit, and the Java
+// library's WindowedLimit, which reports the average by default.
+func NewDefaultLimiterWithAverageRTT(
+	limit core.Limit,
+	minWindowTime int64,
+	maxWindowTime int64,
+	minRTTThreshold int64,
+	windowSize int,
+	strategy core.Strategy,
+	logger limit.Logger,
+	registry core.MetricRegistry,
+) (*DefaultLimiter, error) {
+	l, err := NewDefaultLimiter(limit, minWindowTime, maxWindowTime, minRTTThreshold, windowSize, strategy, logger, registry)
+	if err != nil {
+		return nil, err
+	}
+	l.useAverageRTT = true
+	return l, nil
+}
+
+// NewDefaultLimiter creates a new DefaultLimiter. Each sample window reports its minimum RTT to the Limit algorithm;
+// use NewDefaultLimiterWithAverageRTT to report the average instead.
 func NewDefaultLimiter(
 	limit core.Limit,
 	minWindowTime int64,
